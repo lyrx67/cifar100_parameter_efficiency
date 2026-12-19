@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CIFAR-100 при жёстких лимитах параметров: 1K → 1M</title>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#E5E7EB;overflow:hidden;font-family:Inter,"Segoe UI",Arial,sans-serif;color:#111315}
+#st{position:absolute;left:50%;top:50%;width:1280px;height:720px;background:#fff;transform-origin:center;box-shadow:0 2px 20px #0002}
+.s{position:absolute;inset:0;padding:34px 48px 40px;display:none;overflow:hidden}
+.s.on{display:block}
+h1{font-size:34px;line-height:1.15;letter-spacing:-.5px}
+h2{font-size:25px;line-height:1.2;letter-spacing:-.3px;border-left:5px solid #C81E1E;padding-left:14px;margin-bottom:16px}
+h3{font-size:14px;color:#C81E1E;margin:0 0 6px}
+.g{display:grid;grid-template-columns:1.18fr 1fr;gap:26px;height:590px}
+.p{background:#F8F9FA;border-radius:6px;padding:14px 16px;margin-bottom:12px;font-size:13px;line-height:1.5}
+.p.r{background:#FEF2F2}
+.sub{color:#4B5563}
+table{width:100%;border-collapse:collapse;font-size:12px;margin-bottom:12px}
+th{text-align:left;color:#4B5563;font-weight:600;border-bottom:2px solid #111315;padding:5px 4px}
+td{padding:5px 4px;border-bottom:1px solid #E5E7EB}
+tr.w td{background:#FEF2F2;font-weight:600}
+.neg{color:#C81E1E}.pos{color:#15803D}
+.k{display:flex;gap:14px;margin:18px 0}
+.k div{flex:1;background:#FEF2F2;border-radius:6px;padding:14px}
+.k b{display:block;font-size:34px;color:#C81E1E;letter-spacing:-1px}
+.k span{font-size:12px;color:#4B5563}
+.warn{border-left:3px solid #C81E1E;padding-left:10px;font-size:12px;color:#4B5563;margin-bottom:10px}
+#pb{position:absolute;left:0;bottom:0;height:4px;background:#C81E1E;transition:width .3s}
+#pn{position:absolute;right:20px;bottom:12px;font-size:12px;color:#4B5563}
+ul{padding-left:18px}li{margin-bottom:4px}
+svg text{font-family:inherit}
+</style></head><body>
+<div id="st"></div>
+<script>
+const f=(v)=>v==null?'н/д':v.toFixed(2)+'%';
+const dl=(c,k)=>k==null?'н/д':(k-c>=0?'+':'−')+Math.abs(k-c).toFixed(2);
+const dc=(c,k)=>k==null?'':(k-c>=0?'pos':'neg');
+const B=[
+{l:'1K',cap:1000,m:[['TinyDSCNN','994',11.99,null,'12.06%','45.39 с','н/д']],
+ a:'<b>TinyDSCNN</b> (994 / 1 000, OK): раздельные свёртки + GAP (Global Average Pooling) + Linear(5, 100). Раннее уменьшение разрешения (stride=2).',
+ h:'AdamW, lr=0.01 без scheduler, 30 эпох. Лучший тест 11.99% (эпоха 26), финальный 11.47% (loss 3.7406), train 12.06% (loss 3.7043). Режим KD не приводился.',
+ w:'Налог головы классификатора: ~600 параметров из 1 000 ушли на выход под 100 классов, на признаки осталось ~394. Модель жёстко недообучилась; высокий lr без расписания добавил колебаний.'},
+{l:'5K',cap:5000,m:[['UltraTinyDSCNN','4 726',30.26,29.64,'24.53%','361.0 / 1172.8 с'],['MicroCNN','4 580',26.47,25.47,'20.71%','139.9 / 923.0 с'],['MicroThriftyNet','4 312',22.47,22.18,'18.16%','279.6 / 1052.5 с']],
+ a:'<b>UltraTinyDSCNN</b> (4 726 / 5 000, OK): DSConv (Depthwise Separable Convolution), ширина (12, 16, 18) каналов, ReLU6 и остаточные связи.',
+ h:'AdamW + LS (Label Smoothing) 0.1, 100 эпох. CE: финальный тест 30.07% (loss 3.3379). KD: T=3.0, kd_weight=0.5, AMP; финальный 29.64% (loss 5.2811).',
+ w:'Разделение пространственных и межканальных свёрток подняло ширину без жёсткого повтора весов. KD от учителя 5.87M не помог никому (−0.29…−1.00 п.п.) и замедлил обучение в ~3.25–6.6 раза. Train ниже test: при оценке train активны Cutout, Dropout и сглаживание.'},
+{l:'10K',cap:10000,m:[['TinyDSCNN','8 724',40.26,39.16,'34.87%','395.8 / 1113.9 с'],['MicroNiN','9 292',36.96,35.10,'30.21%','214.8 / 1019.5 с'],['MicroThriftyNet','8 362',29.97,28.34,'24.27%','300.3 / 1104.6 с']],
+ a:'<b>TinyDSCNN</b> (8 724 / 10 000, OK): каналы 16→24→32. Конкуренты: MicroNiN 12→18→22; MicroThriftyNet — 18 каналов.',
+ h:'AdamW + LS 0.1; CE лучший и финальный тест 40.26% (loss 2.9424). KD: финальный 38.96% (loss 4.5530). MicroNiN: SGD + Cutout; MicroThriftyNet: SGD + Cutout + LS 0.05.',
+ w:'Независимые блоки DSConv шириной до 32 обошли повторное использование весов (+10.29 п.п.) и смешивание 1×1 в MicroNiN (+3.30 п.п.). KD снова снизил точность у всех (−1.10…−1.86 п.п.) при росте времени в ~2.8–4.75 раза.'},
+{l:'50K',cap:50000,m:[['TinyShuffleNet','49 616*',60.30,62.54,'68.06%','6562.9 / 3456.8 с'],['MiniNiN','49 468',55.45,54.06,'45.75%','426.3 / 1231.1 с'],['MicroResNet','41 890',54.02,null,'55.68%','1637.4 / н/д']],
+ a:'<b>TinyShuffleNet</b> (49 616 / 50 000, OK): каналы до 160. MiniNiN: 32→48→44; MicroResNet: 18→24→32.',
+ h:'TinyShuffleNet: AdamW + LS 0.1; CE лучший 60.30% (эп. 90), финальный 60.10% (loss 1.9072); KD лучший 62.54% (эп. 95), финальный 62.43% (loss 2.3411). MiniNiN: SGD + MixUp; MicroResNet: SGD + Cutout + LS 0.05.',
+ w:'Точка перелома: KD впервые дал выигрыш (+2.24 п.п.), разрыв train–test сократился с 7.96 до 4.00 п.п. Узкому MiniNiN (44 канала) KD не помог (−1.39 п.п.): для подсказок важна ширина признаков, а не сам факт ~50K. Заметка: время KD у ShuffleNet меньше CE, причина в файле не указана.',
+ n:'* В текстовой сводке встречалось 49,776 вместо 49,616.'},
+{l:'100K',cap:100000,m:[['EfficientDSCNN','≤100 000 (обрезано)',63.53,65.24,'64.29%','2443.3 / 2690.7 с'],['TinyDenseNet','61 492',64.79,64.93,'74.13%','2117.1 / 2539.6 с'],['MiniResNet','92 072',61.66,null,'69.87%','1519.0 / н/д']],
+ a:'<b>EfficientDSCNN</b> (128 каналов, AdamW + MixUp + LS 0.05, p=0.8) — максимум KD; <b>TinyDenseNet</b> (SGD + LS 0.1) — максимум CE за счёт конкатенации признаков в DenseBlock.',
+ h:'EfficientDSCNN: CE финальный 63.36% (loss 1.9299); KD финальный 64.91%. TinyDenseNet: KD поздний, с 75-й эпохи (T=3.0, kd_weight=0.25); финальный 64.63%.',
+ w:'Плотные связи дали лучший чистый CE (64.79%) при 61.5K параметров; KD на 128 каналах с MixUp вывел EfficientDSCNN на пик корзины (65.24%, +1.71 п.п.).',
+ n:'Точное число параметров EfficientDSCNN обрезано в логе — сверить по config.json.'},
+{l:'250K',cap:250000,m:[['MiniResNet','242 780',66.41,67.14,'66.14%','1443.51 / 2280.55 с'],['EfficientDSCNN','236 996',64.11,null,'80.49%','1632.21 / н/д'],['EfficientDSCNN_drop','184 708',62.10,null,'61.05%','1528.78 / н/д']],
+ a:'<b>MiniResNet</b> (242 780 / 250 000, OK): SGD + GPU-аугментации + AMP. EfficientDSCNN — без dropout (конфиг в логе не продублирован); _drop — AdamW + dropout.',
+ h:'MiniResNet: CE финальный 66.36%, KD лучший и финальный 67.14% (train 64.87%).',
+ w:'Классический ResNet стабильно выигрывает от KD (+0.73 п.п.). Сильный dropout убрал переобучение почти в ноль (разрыв 0.86 п.п.), но срезал потолок на 2.01 п.п. относительно варианта без dropout.'},
+{l:'500K',cap:500000,m:[['ResNet-32','472 756',71.78,74.17,'87.78%','1824.83 / 2667.16 с']],
+ a:'<b>ResNet-32</b> (472 756 / 500 000, OK): 15 блоков, SGD + GPU-аугментации + AMP.',
+ h:'CE: финальный 71.75% (train 87.78%). KD: лучший и финальный 74.17% (train 84.48%).',
+ w:'Глубина + KD дают пик эффекта: +2.39 п.п.; разрыв train–test снизился с 16.03 до 10.31 п.п.'},
+{l:'1M',cap:1000000,m:[['MobileNetV2_drop_max','989 836',74.47,74.73,'80.51%','2368.65 / 3062.72 с']],
+ a:'<b>MobileNetV2_drop_max</b> (989 836 / 1 000 000, OK), задел на +50 эпох.',
+ h:'CE: финальный 74.21% (train 80.51%). KD: лучший и финальный 74.73% (train 79.43%).',
+ w:'Прибавка KD минимальна (+0.26 п.п.): студент уже близок к потолку учителя (78.10%), зато переобучается меньше, чем ResNet-32.'}
+];
+const S=[];
+function tbl(m){return '<table><tr><th>Модель</th><th>Параметры</th><th>CE</th><th>KD</th><th>Δ KD, п.п.</th><th>Train (CE)</th><th>Время CE / KD</th></tr>'+m.map((r,i)=>`<tr class="${i?'':'w'}"><td>${r[0]}</td><td>${r[1]}</td><td>${f(r[2])}</td><td>${f(r[3])}</td><td class="${dc(r[2],r[3])}">${dl(r[2],r[3])}</td><td>${r[4]}</td><td>${r[5]}${r[6]&&r[5].indexOf('/')<0?'':''}</td></tr>`).join('')+'</table>'}
+function bars(m){const h=m.length*34+22;let s=`<svg width="560" height="${h}"><text x="0" y="10" font-size="11" fill="#4B5563">Лучший тест, %: серый — CE, красный — KD (шкала 0–80%)</text>`;m.forEach((r,i)=>{const y=22+i*34;s+=`<text x="0" y="${y+9}" font-size="11">${r[0]}</text><rect x="130" y="${y}" width="${r[2]*5.3}" height="11" fill="#9CA3AF"/><text x="${135+r[2]*5.3}" y="${y+9}" font-size="10">${r[2]}</text>`;if(r[3]!=null)s+=`<rect x="130" y="${y+13}" width="${r[3]*5.3}" height="11" fill="#C81E1E"/><text x="${135+r[3]*5.3}" y="${y+22}" font-size="10">${r[3]}</text>`;else s+=`<text x="132" y="${y+22}" font-size="10" fill="#4B5563">KD: н/д</text>`});return s+'</svg>'}
+S.push(`<h1 style="margin-top:110px;font-size:46px">CIFAR-100 при жёстких<br>лимитах параметров</h1><p class="sub" style="font-size:19px;margin-top:14px">От 1K до 1M обучаемых параметров: 8 корзин и модель-учитель WideResNet-28-4</p>
+<div class="k"><div><b>11.99%</b><span>1K: TinyDSCNN, CE (Cross-Entropy)</span></div><div><b>74.73%</b><span>1M: MobileNetV2_drop_max, KD (Knowledge Distillation)</span></div><div><b>78.10%</b><span>потолок учителя WideResNet-28-4</span></div></div>
+<p class="sub" style="font-size:13px">Дистилляция даёт эффект не везде: минус на 5K–10K, пик +2.39 п.п. на 500K. п.п. — процентные пункты (разность процентов вычитанием).</p>`);
+S.push(`<h2>Цель, протокол и учитель</h2><div class="g"><div><div class="p"><h3>Протокол</h3>Классификация CIFAR-100 (100 классов, 32×32). Для каждой корзины действует правило <b>params ≤ лимит</b>: 1K, 5K, 10K, 50K, 100K, 250K, 500K, 1M. Нормализация: mean = (0.5071, 0.4867, 0.4408), std = (0.2675, 0.2565, 0.2761).<br>Два режима: <b>CE</b> — обучение по меткам; <b>KD</b> — дополнительно «мягкие» подсказки крупного учителя.</div>
+<div class="p r"><h3>Словарь</h3><ul><li><b>п.п.</b> — процентные пункты (разность процентов)</li><li><b>CE</b> — Cross-Entropy, обучение по меткам</li><li><b>KD</b> — Knowledge Distillation, дистилляция знаний</li><li><b>GAP</b> — Global Average Pooling</li><li><b>DSConv</b> — Depthwise Separable Convolution</li><li><b>LS</b> — Label Smoothing</li></ul></div></div>
+<div><div class="p"><h3>Учитель: WideResNet-28-4</h3><ul><li>5 872 180 из 6 000 000 параметров (потолок соблюдён)</li><li>Стадии [16, 64, 128, 256] каналов, WideBasicBlock, Dropout2d(0.2), GAP, Linear(256, 100)</li><li>Аугментации: отступ 4 px (reflect), crop 32×32, flip (p=0.5)</li><li>SGD (lr=0.1, momentum=0.9, Nesterov, wd=1e-3), CosineAnnealingLR (eta_min=1e-5), AMP, 100 эпох, batch 128, seed 42</li></ul></div>
+<div class="k" style="margin:0"><div><b>78.10%</b><span>лучший тест (эпоха 100)</span></div><div><b>92.14%</b><span>финальный train (loss 0.2926)</span></div></div><p class="sub" style="font-size:12px;margin-top:10px">Время, Top-5 и FLOPs в файле: н/д. Учитель задаёт верхний ориентир и мягкие таргеты.</p></div></div>`);
+const L=[['1K','TinyDSCNN','994',11.99,null,'12.06','11.47'],['5K','UltraTinyDSCNN','4 726',30.26,29.64,'24.53','30.07'],['10K','TinyDSCNN','8 724',40.26,39.16,'34.87','40.26'],['50K','TinyShuffleNet','49 616',60.30,62.54,'68.06','60.10'],['100K','EfficientDSCNN','85 828',63.53,65.24,'64.29','63.36'],['250K','MiniResNet','242 780',66.41,67.14,'66.14','66.36'],['500K','ResNet-32','472 756',71.78,74.17,'87.78','71.75'],['1M','MobileNetV2_drop_max','989 836',74.47,74.73,'80.51','74.21']];
+const share=['99.4%','94.5%','87.2%','99.2%','85.828%','97.1%','94.6%','99.0%'];
+S.push(`<h2>Сводная картина 1K → 1M: лидеры корзин</h2><table style="font-size:13px"><tr><th>Лимит</th><th>Лидер</th><th>Параметры</th><th>Доля бюджета</th><th>CE</th><th>KD</th><th>Δ KD, п.п.</th><th>Train − Test (CE, финал), п.п.</th></tr>`+L.map((r,i)=>`<tr><td><b>${r[0]}</b></td><td>${r[1]}</td><td>${r[2]}</td><td>${share[i]}</td><td>${f(r[3])}</td><td>${f(r[4])}</td><td class="${dc(r[3],r[4])}">${dl(r[3],r[4])}</td><td>${((+r[5])-(+r[6])).toFixed(2)}</td></tr>`).join('')+`</table><div class="warn">Все потолки params ≤ лимит соблюдены. Лидер 100K — по KD (EfficientDSCNN); лучший CE на 100K — TinyDenseNet 64.79%. Train − Test считается по финальным значениям; отрицательные значения связаны с Cutout/Dropout/LS при оценке train.</div><div class="warn">Расхождения в логах: 49,616 vs 49,776 у TinyShuffleNet (50K); обрезанное число параметров EfficientDSCNN (100K). В исходной сводной таблице корзины 10K–1M местами помечены PENDING, хотя детальные записи есть.</div>`);
+(function(){const X=v=>70+(Math.log10(v)-3)/(Math.log10(7e6)-3)*820,Y=v=>420-v/80*380;let s='<svg width="1184" height="480" viewBox="0 0 960 460">';for(let v=0;v<=80;v+=20)s+=`<line x1="70" x2="900" y1="${Y(v)}" y2="${Y(v)}" stroke="#E5E7EB"/><text x="60" y="${Y(v)+4}" font-size="11" text-anchor="end" fill="#4B5563">${v}%</text>`;[[1e3,'1K'],[1e4,'10K'],[1e5,'100K'],[1e6,'1M']].forEach(a=>s+=`<line x1="${X(a[0])}" x2="${X(a[0])}" y1="40" y2="420" stroke="#E5E7EB"/><text x="${X(a[0])}" y="438" font-size="11" text-anchor="middle" fill="#4B5563">${a[1]}</text>`);
+const ce=[[994,11.99],[4726,30.26],[8724,40.26],[61492,64.79],[242780,66.41],[472756,71.78],[989836,74.47]],kd=[[4726,29.64],[8724,39.16],[49616,62.54],[100000,65.24],[242780,67.14],[472756,74.17],[989836,74.73]],ce50=[49616,60.30];
+const pl=(a,c)=>`<polyline fill="none" stroke="${c}" stroke-width="2" points="${a.map(p=>X(p[0])+','+Y(p[1])).join(' ')}"/>`+a.map(p=>`<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="4" fill="${c}"/>`).join('');
+s+=`<line x1="70" x2="900" y1="${Y(78.1)}" y2="${Y(78.1)}" stroke="#111315" stroke-dasharray="6 4"/><text x="76" y="${Y(78.1)-6}" font-size="12">Учитель WideResNet-28-4 (5.87M): 78.10%</text><circle cx="${X(5872180)}" cy="${Y(78.1)}" r="5" fill="#111315"/>`+pl(ce,'#9CA3AF')+pl(kd,'#C81E1E')+`<circle cx="${X(50000)}" cy="${Y(61.4)}" r="16" fill="none" stroke="#C81E1E"/><text x="${X(50000)-30}" y="${Y(61.4)+36}" font-size="12" fill="#C81E1E">Точка перелома KD (50K): 60.30% → 62.54%</text><text x="${X(1e3)+8}" y="${Y(11.99)-8}" font-size="11">11.99%</text><text x="${X(989836)-28}" y="${Y(74.73)+22}" font-size="11" fill="#C81E1E">74.73%</text><text x="80" y="30" font-size="12" fill="#4B5563">Лучший тест vs число параметров (лог. шкала 1K–6M). Серый — CE (лучший по корзине), красный — KD. KD на 100K отложен на 100 000 (точное число не указано). KD на 1K: н/д.</text></svg>`;
+S.push(`<h2>Кривая Парето: точность против числа параметров</h2>`+s)})();
+B.forEach((b,i)=>S.push(`<h2>Лимит ${b.l} (потолок ${b.cap.toLocaleString('ru')})</h2><div class="g"><div>${tbl(b.m)}${bars(b.m)}${b.n?`<div class="warn">${b.n}</div>`:''}</div><div><div class="p"><h3>Победитель и архитектура</h3>${b.a}</div><div class="p"><h3>Гиперпараметры обучения</h3>${b.h}</div><div class="p r"><h3>Почему победила эта архитектура</h3>${b.w}</div></div></div>`));
+(function(){const D=[['5K',-0.62],['10K',-1.10],['50K',2.24],['100K',1.71],['250K',0.73],['500K',2.39],['1M',0.26]];let s='<svg width="620" height="300"><line x1="30" x2="610" y1="190" y2="190" stroke="#111315"/>';D.forEach((d,i)=>{const x=50+i*80,h=Math.abs(d[1])*50,y=d[1]>=0?190-h:190;s+=`<rect x="${x}" y="${y}" width="46" height="${h}" fill="${d[1]>=0?'#C81E1E':'#9CA3AF'}"/><text x="${x+23}" y="${d[1]>=0?y-6:y+h+14}" font-size="12" text-anchor="middle">${(d[1]>0?'+':'−')+Math.abs(d[1]).toFixed(2)}</text><text x="${x+23}" y="${d[1]>=0?208:y-6-0}" font-size="12" text-anchor="middle" fill="#4B5563" ${d[1]<0?'dy="-14"':''}>${d[0]}</text>`});s+='<text x="30" y="20" font-size="11" fill="#4B5563">Δ KD лидера корзины, п.п. (1K: KD н/д)</text></svg>';
+S.push(`<h2>Сквозной анализ: смена узких мест</h2><div class="g"><div>${s}<p class="sub" style="font-size:12px">От минуса на 5K–10K до пика +2.39 п.п. на 500K и насыщения +0.26 п.п. на 1M.</p></div><div><div class="p"><h3>Голова → ширина → глубина</h3><ul><li><b>1K:</b> выходной слой съел ~60% бюджета.</li><li><b>5K–10K:</b> важнее ширина через DSConv; KD вредит.</li><li><b>50K:</b> ширина до 160 каналов делает KD полезным.</li><li><b>250K–500K:</b> ResNet и глубина; KD +0.73 и +2.39 п.п.</li><li><b>1M:</b> плато около потолка учителя 78.10%.</li></ul></div><div class="p r"><h3>Аугментации и регуляризация</h3>Базовый набор (crop с отступом 4, flip) плюс Cutout 8×8, MixUp (alpha=0.2), LS 0.05–0.1 и Dropout. Они не заменяют ширину и архитектуру, а балансируют недообучение (1K–5K) и переобучение (250K–500K).</div></div></div>`)})();
+S.push(`<h2>Ограничения эксперимента и воспроизводимость</h2><div class="g"><div><div class="p"><h3>Различия протокола</h3>Оптимизаторы (SGD / AdamW), аугментации (Cutout, MixUp), LS и число эпох не были едиными для всех моделей, поэтому часть разницы отражает протокол, а не только архитектуру.</div><div class="p"><h3>Окружение</h3>В логах есть предупреждение VisibleDeprecationWarning (pickle.load, NumPy 2.4).</div></div><div><div class="p r"><h3>Пробелы в логах (н/д)</h3><ul><li>49,616 vs 49,776 у TinyShuffleNet</li><li>Обрезанное число параметров EfficientDSCNN на 100K</li><li>Неполный конфиг EfficientDSCNN на 250K (CE)</li><li>Нет части KD-прогонов (MicroResNet, MiniResNet, EfficientDSCNN на 250K)</li><li>Нет KD на 1K; у учителя нет времени, Top-5 и FLOPs</li><li>PENDING в сводной таблице для корзин 10K–1M</li><li>Время KD у TinyShuffleNet меньше CE: причина не указана</li></ul></div></div></div>`);
+S.push(`<h2>Аугментации: что использовали и как они помогали</h2><div class="g"><div><table><tr><th>Приём</th><th>Параметры</th><th>Где применялся</th><th>Что дал</th></tr>
+<tr><td><b>Crop + Flip</b> (база)</td><td>отступ 4 px (иногда reflect), crop 32×32, flip p=0.5</td><td>почти все модели, включая учителя</td><td>основа для всех запусков</td></tr>
+<tr><td><b>Cutout</b></td><td>фрагмент 8×8, обычно p=0.5</td><td>MicroCNN, MicroThriftyNet, MicroNiN, MicroResNet</td><td>сдерживает переобучение на средних и крупных сетях; на 1K–5K не спасает от нехватки ёмкости</td></tr>
+<tr><td><b>MixUp</b></td><td>alpha=0.2; p=0.6 (MiniNiN, 50K), p=0.8 (EfficientDSCNN, 100K)</td><td>MiniNiN, EfficientDSCNN</td><td>MiniNiN: 55.45% CE; EfficientDSCNN в связке с KD: пик корзины 65.24%</td></tr>
+<tr><td><b>LS</b> (Label Smoothing)</td><td>0.05–0.1</td><td>UltraTinyDSCNN, TinyDSCNN, TinyShuffleNet, TinyDenseNet и др.</td><td>мягко гасит самоуверенность на 100 классах</td></tr>
+<tr><td><b>Dropout</b></td><td>Dropout2d(0.2) у учителя; сильный dropout у EfficientDSCNN_drop (250K)</td><td>учитель, варианты _drop</td><td>250K: разрыв train–test 0.86 п.п., но точность 62.10% против 64.11% без dropout (−2.01 п.п.)</td></tr></table>
+<div class="warn">На 250K–500K использовались GPU-аугментации (вместе с AMP). У ряда малых моделей train ниже test: при оценке train активны Cutout, Dropout и сглаживание меток.</div></div>
+<div><div class="p"><h3>Как это помогало обучаться</h3><ul><li><b>1K–5K (недообучение):</b> аугментации не заменяют ёмкость; выигрыш дала архитектура (DSConv), а не регуляризация.</li><li><b>100K:</b> MixUp + KD вывели EfficientDSCNN на 65.24%, но в чистом CE TinyDenseNet без MixUp выше (64.79% против 63.53%).</li><li><b>250K–500K (переобучение):</b> Cutout, LS и dropout вместе сдерживают разрыв; у ResNet-32 он снижен с 16.03 до 10.31 п.п. при KD.</li></ul></div>
+<div class="p r"><h3>Вывод</h3>Аугментации работают как «настройка баланса» между недообучением (1K–5K) и переобучением (250K–500K), но не заменяют ширину каналов и архитектуру. Оптимизаторы и набор приёмов различались между моделями, поэтому часть разницы отражает протокол.</div></div></div>`);
+const st=document.getElementById('st');st.innerHTML=S.map(x=>`<div class="s">${x}</div>`).join('')+'<div id="pb"></div><div id="pn"></div>';
+const el=[...st.querySelectorAll('.s')];let n=0;
+function go(i){n=Math.max(0,Math.min(el.length-1,i));el.forEach((e,j)=>e.classList.toggle('on',j==n));document.getElementById('pb').style.width=(n+1)/el.length*100+'%';document.getElementById('pn').textContent=(n+1)+' / '+el.length;location.hash=n+1}
+function fit(){st.style.transform=`translate(-50%,-50%) scale(${Math.min(innerWidth/1280,innerHeight/720)})`}
+addEventListener('resize',fit);fit();
+addEventListener('keydown',e=>{if(['ArrowRight','PageDown',' '].includes(e.key))go(n+1);if(['ArrowLeft','PageUp'].includes(e.key))go(n-1);if(e.key=='Home')go(0);if(e.key=='End')go(el.length-1)});
+addEventListener('click',e=>go(e.clientX>innerWidth/2?n+1:n-1));
+go((parseInt(location.hash.slice(1))||1)-1);
+</script></body></html>
